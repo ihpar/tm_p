@@ -13,7 +13,7 @@ OCT_ID_TO_VALUE = {v: k for k, v in OCT_VOCAB.items()}
 # Rows of the results overview figure: (tag, perturbation, label, group)
 OVERVIEW_ROWS = [
     ("full", "", "BiLSTM-attention (proposed)", "model"),
-    ("full_unpacked", "", "  same, unpacked LSTM (preliminary version)", "model"),
+    ("full_unpacked", "", "  same, unpacked LSTM", "model"),
     ("max_pool", "", "BiLSTM, max pooling", "model"),
     ("mean_pool", "", "BiLSTM, mean pooling", "model"),
     ("last_pool", "", "BiLSTM, last states", "model"),
@@ -22,6 +22,8 @@ OVERVIEW_ROWS = [
     ("hist53_dur__svm_rbf", "", "53-bin pitch-class histogram (dur.-weighted) + SVM", "baseline"),
     ("hist53_cnt__logreg", "", "53-bin pitch-class histogram (counts) + LR", "baseline"),
     ("bigram__svm_rbf", "", "Pitch-bigram TF-IDF + SVM", "baseline"),
+    ("hist53_final_dur__svm_rbf", "", "53-bin histogram relative to the final note + SVM", "baseline"),
+    ("hist12_dur__svm_rbf", "", "12-bin (semitone) pitch-class histogram + SVM", "baseline"),
     ("no_dur", "", "− duration", "ablation"),
     ("no_meas", "", "− measure position", "ablation"),
     ("no_rhythm", "", "− duration − measure position", "ablation"),

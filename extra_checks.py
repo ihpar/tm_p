@@ -405,3 +405,38 @@ def friedman_permutation_test(
         "num_permutations": num_permutations,
         "permutation_p": (num_as_large + 1) / (num_permutations + 1)
     }
+
+
+# ---------------------------------------------------------------------------
+# Is the last note of a piece its tonic?
+# ---------------------------------------------------------------------------
+def final_note_agreement(pieces, labels):
+    """
+    The baseline hist53_final_dur takes the last pitched note of a piece as
+    its reference. How uniform is that note within a makam?
+
+    returns a DataFrame with one row per makam: the number of pieces, the
+    most common pitch class (0-52, kommas above C) of the last note and the
+    number of pieces that end on it
+    """
+    final_classes = defaultdict(list)
+
+    for piece, label in zip(pieces, labels):
+        final_class = None
+        for note in piece["notes"]:
+            komma = komma_index(note[0], note[1], note[2])
+            if komma is not None:
+                final_class = komma % KOMMAS_PER_OCTAVE
+        final_classes[MAKAM_NAMES[label]].append(final_class)
+
+    rows = []
+    for makam, classes in final_classes.items():
+        most_common_class, count = Counter(classes).most_common(1)[0]
+        rows.append({
+            "makam": makam,
+            "n_pieces": len(classes),
+            "most_common_final_class": most_common_class,
+            "n_ending_on_it": count
+        })
+
+    return pd.DataFrame(rows)

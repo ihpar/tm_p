@@ -25,7 +25,16 @@ from dataset import (
 #   hist_abs_dur  duration-weighted histogram of absolute pitches
 #                 (octave kept, 5 octaves x 53 = 265 bins)
 #   bigram        TF-IDF of absolute-pitch bigrams
-FEATURE_KINDS = ["hist53_dur", "hist53_cnt", "hist_abs_dur", "bigram"]
+#   hist12_dur    hist53_dur at semitone resolution: every komma pitch class
+#                 is moved to the nearest of 12 equal semitones (12 bins)
+#   hist53_final_dur  hist53_dur relative to the last pitched note of the
+#                 piece (bin 0 = pitch class of the last note); it does not
+#                 change when the piece is transposed
+FEATURE_KINDS = [
+    "hist53_dur", "hist53_cnt", "hist_abs_dur", "bigram",
+    "hist12_dur", "hist53_final_dur"
+]
+SEMITONES_PER_OCTAVE = 12
 
 # Classifiers
 CLASSIFIER_NAMES = ["logreg", "svm_rbf", "rf", "knn"]
@@ -73,6 +82,60 @@ def pitch_histogram(piece, dur_values, weight_by_duration, keep_octave):
     return histogram
 
 
+def semitone_histogram(piece, dur_values):
+    """
+    Duration-weighted pitch-class histogram at semitone resolution.
+    Every komma pitch class (0-52) is moved to the nearest of 12 equal
+    semitones. Rests are left out.
+    """
+    histogram = np.zeros(SEMITONES_PER_OCTAVE)
+
+    for pc, acc, octave, dur, meas in piece["notes"]:
+        komma = komma_index(pc, acc, octave)
+        if komma is None:
+            continue
+
+        komma_class = komma % KOMMAS_PER_OCTAVE
+        semitone = int(round(
+            komma_class * SEMITONES_PER_OCTAVE / KOMMAS_PER_OCTAVE))
+        histogram[semitone % SEMITONES_PER_OCTAVE] += dur_values[dur]
+
+    total = histogram.sum()
+    if total > 0:
+        histogram = histogram / total
+
+    return histogram
+
+
+def final_note_histogram(piece, dur_values):
+    """
+    Duration-weighted 53-bin pitch-class histogram relative to the last
+    pitched note of the piece, which in makam music is normally the tonic.
+    Bin k holds the notes k kommas above the pitch class of the last note.
+    Transposing the piece does not change this histogram.
+    """
+    kommas = []
+    weights = []
+    for pc, acc, octave, dur, meas in piece["notes"]:
+        komma = komma_index(pc, acc, octave)
+        if komma is None:
+            continue
+        kommas.append(komma)
+        weights.append(dur_values[dur])
+
+    histogram = np.zeros(KOMMAS_PER_OCTAVE)
+    final_komma = kommas[-1]
+
+    for komma, weight in zip(kommas, weights):
+        histogram[(komma - final_komma) % KOMMAS_PER_OCTAVE] += weight
+
+    total = histogram.sum()
+    if total > 0:
+        histogram = histogram / total
+
+    return histogram
+
+
 def pitch_bigram_text(piece):
     """
     The piece as a text of pitch bigrams, e.g. "252_261 261_252 252_R ..."
@@ -100,6 +163,14 @@ def build_features(pieces, indices, dur_values, feature_kind):
     """
     if feature_kind == "bigram":
         return [pitch_bigram_text(pieces[i]) for i in indices]
+
+    if feature_kind == "hist12_dur":
+        return np.vstack([
+            semitone_histogram(pieces[i], dur_values) for i in indices])
+
+    if feature_kind == "hist53_final_dur":
+        return np.vstack([
+            final_note_histogram(pieces[i], dur_values) for i in indices])
 
     if feature_kind == "hist53_dur":
         weight_by_duration, keep_octave = True, False

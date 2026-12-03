@@ -122,6 +122,7 @@ Tags of the models:
 | `hp_00` ... `hp_19` | trials of the hyperparameter search |
 | `search_best` | the configuration with the lowest validation loss in the search (`hp_16`: 64 hidden units), trained on the five splits |
 | `hist53_dur__*`, `hist53_cnt__*`, `hist_abs_dur__*`, `bigram__*` | baselines: feature set and classifier |
+| `hist12_dur__*`, `hist53_final_dur__*` | baselines: histogram at semitone resolution; histogram relative to the last note of the piece |
 
 ## Reproducibility
 
