@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from constants import *
 from disk_utils import load_json
 from dataset import load_pieces, read_split_files, komma_index
+from stat_utils import friedman_test
 
 # Smaller checks that are reported in the paper and are computed from the
 # stored result files (no model is needed).
@@ -213,3 +214,194 @@ def compare_with_earlier_trainings(enrichment, min_occ_share=0.05):
         })
 
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# How general and how stable is the enrichment of the altered degrees?
+# ---------------------------------------------------------------------------
+def altered_degree_counts(enrichment, min_occ_share=0.05):
+    """
+    How many of the pitches that carry an accidental are attended above
+    their frequency?
+
+    Only the pitches with at least min_occ_share of the notes of their
+    makam are counted.
+
+    enrichment: the pitch enrichment table (AttentionInspector)
+    returns a dict with the number of such pitches, how many of them have
+    an enrichment of 2 or more, between 1 and 2, and below 1
+    """
+    frequent = enrichment[enrichment["occ_share"] >= min_occ_share]
+    altered = frequent[frequent["pitch"].str.contains("#")]
+    values = altered["enrichment"]
+
+    return {
+        "n_altered_pitches": int(len(altered)),
+        "enrichment_2_or_more": int((values >= 2).sum()),
+        "enrichment_1_to_2": int(((values >= 1) & (values < 2)).sum()),
+        "enrichment_below_1": int((values < 1).sum())
+    }
+
+
+def enrichment_between_splits(inspector, note_table, min_occ_share=0.05):
+    """
+    The enrichment values of the paper are pooled over the five splits.
+    Here they are computed for every split on its own (its model and its
+    test pieces), to see how much they vary.
+
+    inspector:  AttentionInspector (for its pitch_enrichment function)
+    note_table: note table of all splits
+    returns
+        per_split: DataFrame, one row per makam and pitch with at least
+                   min_occ_share of the notes of the makam (pooled), with
+                   the pooled enrichment and the enrichment in every split
+        summary:   dict with the range of the pairwise Spearman rank
+                   correlations between splits and the makams whose most
+                   attended pitch is the same in all splits
+    """
+    pooled = inspector.pitch_enrichment(note_table)
+    pooled = pooled.set_index(["makam", "pitch"])
+    frequent = pooled[pooled["occ_share"] >= min_occ_share]
+
+    per_split = frequent[["pitch_aeu", "enrichment"]].copy()
+    per_split = per_split.rename(columns={"enrichment": "pooled"})
+
+    seeds = sorted(note_table["seed"].unique())
+    top_pitches = {}
+
+    for seed in seeds:
+        split_notes = note_table[note_table["seed"] == seed]
+        split_table = inspector.pitch_enrichment(split_notes)
+        split_table = split_table.set_index(["makam", "pitch"])
+
+        per_split[f"split_{seed}"] = split_table["enrichment"].reindex(
+            per_split.index)
+
+        # most attended pitch of every makam in this split
+        top_index = split_table.groupby(level="makam")["attn_share"].idxmax()
+        for makam, pitch in top_index.values:
+            top_pitches.setdefault(makam, []).append(pitch)
+
+    split_columns = [f"split_{seed}" for seed in seeds]
+    per_split["min"] = per_split[split_columns].min(axis=1)
+    per_split["max"] = per_split[split_columns].max(axis=1)
+
+    correlations = []
+    for i in range(len(split_columns)):
+        for j in range(i + 1, len(split_columns)):
+            both = per_split[[split_columns[i], split_columns[j]]].dropna()
+            correlations.append(stats.spearmanr(
+                both.iloc[:, 0], both.iloc[:, 1]).correlation)
+
+    same_top_pitch = sorted(
+        makam for makam, pitches in top_pitches.items()
+        if len(set(pitches)) == 1)
+
+    summary = {
+        "n_pitches": int(len(per_split)),
+        "spearman_min": float(np.min(correlations)),
+        "spearman_max": float(np.max(correlations)),
+        "spearman_mean": float(np.mean(correlations)),
+        "makams_with_same_top_pitch_in_all_splits": same_top_pitch
+    }
+
+    return per_split.reset_index(), summary
+
+
+# ---------------------------------------------------------------------------
+# Permutation null for the Friedman tests on per-unit attention values
+# ---------------------------------------------------------------------------
+def unit_by_bin(note_table, bin_column, statistic):
+    """
+    One row per unit (test classification), one column per bin.
+
+    statistic: "mean" or "median" of the length-normalised attention of
+               the notes of the bin, or "high_share" (share of the notes
+               of the bin that are high-attention notes)
+    """
+    unit_key = ["seed", "f_name"]
+
+    if statistic == "high_share":
+        grouped = note_table.groupby(unit_key + [bin_column])["high"].mean()
+    elif statistic == "median":
+        grouped = note_table.groupby(
+            unit_key + [bin_column])["norm_attn"].median()
+    else:
+        grouped = note_table.groupby(
+            unit_key + [bin_column])["norm_attn"].mean()
+
+    return grouped.unstack(bin_column)
+
+
+def friedman_permutation_test(
+    note_table,
+    bin_column,
+    statistic="mean",
+    num_permutations=200,
+    seed=0
+):
+    """
+    Friedman test across the bins of bin_column ("dur_bin" or "meas_pos")
+    on a per-unit statistic, with a permutation null.
+
+    Small bins can produce a Kendall's W above 0 without any relation
+    between the bin and attention. To see how much, the attention values
+    (and high-attention flags) are shuffled among the notes of every unit
+    and W is computed again; this is repeated num_permutations times.
+    Only the units that contain every bin are used.
+
+    note_table: note table (leave the rests out for the duration bins)
+    returns a dict with the number of units, the mean of the per-unit
+    statistic per bin, chi2, p and W of the Friedman test, the mean and
+    the maximum of W after shuffling, and the permutation p-value
+    """
+    columns = ["seed", "f_name", bin_column, "norm_attn", "high"]
+    notes = note_table[columns].copy()
+
+    observed_table = unit_by_bin(notes, bin_column, statistic).dropna()
+    chi2, p_value, observed_w = friedman_test(observed_table)
+
+    # keep only the notes of the units that contain every bin
+    complete_units = set(observed_table.index)
+    unit_index = pd.MultiIndex.from_frame(notes[["seed", "f_name"]])
+    notes = notes[unit_index.isin(complete_units)].reset_index(drop=True)
+
+    rows_by_unit = notes.groupby(["seed", "f_name"]).indices
+    original_attn = notes["norm_attn"].values.copy()
+    original_high = notes["high"].values.copy()
+
+    rng = np.random.RandomState(seed)
+    shuffled_w_values = []
+
+    for _ in range(num_permutations):
+        shuffled_attn = original_attn.copy()
+        shuffled_high = original_high.copy()
+
+        for unit_rows in rows_by_unit.values():
+            order = rng.permutation(len(unit_rows))
+            shuffled_attn[unit_rows] = original_attn[unit_rows][order]
+            shuffled_high[unit_rows] = original_high[unit_rows][order]
+
+        notes["norm_attn"] = shuffled_attn
+        notes["high"] = shuffled_high
+
+        shuffled_table = unit_by_bin(notes, bin_column, statistic).dropna()
+        _, _, shuffled_w = friedman_test(shuffled_table)
+        shuffled_w_values.append(shuffled_w)
+
+    shuffled_w_values = np.array(shuffled_w_values)
+    num_as_large = int((shuffled_w_values >= observed_w).sum())
+
+    return {
+        "bin_column": bin_column,
+        "statistic": statistic,
+        "n_units": int(len(observed_table)),
+        "mean_by_bin": observed_table.mean().to_dict(),
+        "friedman_chi2": chi2,
+        "friedman_p": p_value,
+        "kendall_W": observed_w,
+        "shuffled_W_mean": float(shuffled_w_values.mean()),
+        "shuffled_W_max": float(shuffled_w_values.max()),
+        "num_permutations": num_permutations,
+        "permutation_p": (num_as_large + 1) / (num_permutations + 1)
+    }

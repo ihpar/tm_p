@@ -148,11 +148,12 @@ def get_accuracy_by_seed(per_seed, tag, perturbation=""):
     return rows.set_index("seed")["accuracy"]
 
 
-def paired_difference(per_seed, tag_a, tag_b):
+def paired_difference(per_seed, tag_a, tag_b, num_train=813, num_test=175):
     """
     Paired comparison of two models over the splits they share.
     returns the mean accuracy difference tag_a - tag_b in percentage
-    points and the p-value of the paired t-test
+    points, the p-value of the paired t-test and the p-value of the
+    corrected resampled t-test
     """
     accuracy_a = get_accuracy_by_seed(per_seed, tag_a)
     accuracy_b = get_accuracy_by_seed(per_seed, tag_b)
@@ -163,8 +164,9 @@ def paired_difference(per_seed, tag_a, tag_b):
 
     difference = 100 * (values_a - values_b)
     p_value = stats.ttest_rel(values_a, values_b).pvalue
+    p_corrected = corrected_resampled_t_test(difference, num_train, num_test)
 
-    return difference.mean(), p_value
+    return difference.mean(), p_value, p_corrected
 
 
 def corrected_resampled_t_test(difference, num_train, num_test):
@@ -374,7 +376,7 @@ def write_summary_files(results_dir=RESULTS_DIR, main_tag="full"):
 
         tags = set(per_seed["tag"])
         if "pc_acc" in tags and "pc_only" in tags:
-            difference, p_value = paired_difference(
+            difference, p_value, _ = paired_difference(
                 per_seed, "pc_acc", "pc_only")
             print(f"\npc_acc - pc_only: {difference:+.2f} points, "
                   f"paired t-test p = {p_value:.2g}", file=out_file)

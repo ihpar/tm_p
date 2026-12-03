@@ -136,6 +136,10 @@ the paper through the means and confidence intervals over the five splits, not r
 
 The attention statistics and the figures can be computed again without a GPU from the note
 tables `results/attention/*_notes.csv.gz` (`AttentionInspector.load_note_table`).
+Notebook 4 itself runs the trained models again and overwrites these tables: on a CPU or on
+another GPU the attention weights differ in the fourth decimal place, and some statistics and
+deletion-test accuracies move slightly (a few tenths of a point), without changing any
+finding.
 
 The unit of analysis of the attention statistics is the test classification of a piece
 (seed, file name): 875 units, 656 distinct pieces.

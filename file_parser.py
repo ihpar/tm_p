@@ -106,7 +106,7 @@ class FileParser:
         returns list[[PC, Acc, Oct, Dur, MeasureBoundry]]
         """
         lines = None
-        with open(file_path, "r") as in_file:
+        with open(file_path, "r", encoding="utf-8") as in_file:
             lines = in_file.readlines()
         notes = []
         prev_meas = "end"
