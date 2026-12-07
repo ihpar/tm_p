@@ -33,11 +33,11 @@ OVERVIEW_ROWS = [
     ("interval", "", "interval representation (+dur, meas)", "invariance"),
     ("interval_only", "", "interval representation only", "invariance"),
     ("transpose_aug_long", "", "abs. pitch + transposition augmentation", "invariance"),
-    ("transpose_aug_long", "transpose+4", "  same, tested transposed +4 kommas", "invariance"),
-    ("transpose_aug_long", "transpose+9", "  same, tested transposed +9 kommas", "invariance"),
-    ("full", "transpose+4", "proposed, tested transposed +4 kommas", "control"),
-    ("full", "transpose+9", "proposed, tested transposed +9 kommas", "control"),
-    ("full", "transpose-9", "proposed, tested transposed −9 kommas", "control"),
+    ("transpose_aug_long", "transpose+4", "  same, tested transposed +4 komas", "invariance"),
+    ("transpose_aug_long", "transpose+9", "  same, tested transposed +9 komas", "invariance"),
+    ("full", "transpose+4", "proposed, tested transposed +4 komas", "control"),
+    ("full", "transpose+9", "proposed, tested transposed +9 komas", "control"),
+    ("full", "transpose-9", "proposed, tested transposed −9 komas", "control"),
     ("full", "shuffle", "proposed, tested on shuffled note order", "control"),
     ("train_shuffle", "shuffle", "trained and tested on shuffled order", "control")
 ]
