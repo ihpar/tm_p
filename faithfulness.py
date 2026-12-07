@@ -755,8 +755,12 @@ def run_other_occurrences_deletion_tests(
     draws), see other_occurrences_order.
 
     If other_occurrences hurts the accuracy as much as attn_top, the
-    attention weights point at pitches. If it hurts no more than the
-    deletion of random notes, they point at particular notes.
+    attention weights point at pitches. The opposite conclusion cannot be
+    drawn from this control alone: it leaves the most attended notes in
+    the piece and therefore cannot remove the same pitch content as
+    attn_top (see run_pitch_equal_deletion_tests for the control with
+    equal pitch content, and extra_checks.pitch_depletion_by_attention
+    and extra_checks.histogram_deletion_check).
 
     Writes to <results_dir>/faithfulness/
         <tag>_other_occurrences_curves.csv   accuracy per seed, order,
