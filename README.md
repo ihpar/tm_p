@@ -46,7 +46,7 @@ Run the notebooks in this order, every notebook from top to bottom:
 | `1_train.ipynb` | hyperparameter search, the proposed model on the five splits, pooling variants, the best configuration of the search on the five splits | GPU |
 | `2_ablations_and_controls.ipynb` | feature ablations, transposed and shuffled test pieces, interval representation, transposition augmentation, training on shuffled notes | GPU, notebook 1 |
 | `3_baselines.ipynb` | pitch-histogram and pitch-bigram classifiers | CPU |
-| `4_attention_analysis.ipynb` | deletion tests with the two pitch-matched controls, attention statistics | GPU (a CPU also works, but takes 10 minutes or more), notebooks 1 and 2 |
+| `4_attention_analysis.ipynb` | deletion tests with their controls, attention statistics | GPU (a CPU also works, but takes about an hour), notebooks 1 and 2 |
 | `5_tables_and_figures.ipynb` | summary tables, the further checks reported in the paper, all figures | notebooks 1 to 4 |
 
 All of it is about 105 trainings of roughly two minutes each plus the analyses: a few hours
@@ -81,11 +81,11 @@ evaluate_trained_model(tag="full", seed=0, device=device, test_transpose=9)
 | `experiments.py` | `run_experiment` (train one model on one split and test it), `evaluate_trained_model` (test a trained model on perturbed test pieces) |
 | `hparam_search.py` | `run_hyperparameter_search`: random search over 20 configurations on split 0 |
 | `baselines.py` | `run_baselines`: histogram and bigram features with logistic regression, SVM, random forest, k-NN |
-| `faithfulness.py` | `run_deletion_tests`: deletion tests and attention-saliency rank correlation; `run_pitch_matched_deletion_tests`: the control that deletes the same pitches at random positions; `run_other_occurrences_deletion_tests`: the control that deletes other notes of the same pitches and leaves the most attended notes in the piece |
+| `faithfulness.py` | `run_deletion_tests`: deletion tests and attention-saliency rank correlation; `run_pitch_matched_deletion_tests`: the control that deletes the same pitches at random positions; `run_pitch_equal_deletion_tests`: the control that removes the same pitch content with as few of the most attended notes as possible; `run_other_occurrences_deletion_tests`: the control that deletes other notes of the same pitches and leaves the most attended notes in the piece |
 | `attention_inspector.py` | `AttentionInspector`: note table, pitch enrichment, duration, measure-position and rest statistics |
 | `stat_utils.py` | confidence interval, Holm correction, Cliff's delta, Friedman test with Kendall's W |
 | `result_tables.py` | mean ± CI tables, paired comparisons with the proposed model (confidence interval of the difference, paired t-test, corrected resampled t-test), pooled per-makam report and confusions |
-| `extra_checks.py` | checks computed from the stored results: pieces with the same opening, pieces tested in several splits, predictions for transposed pieces, comparison with the earlier trainings, enrichment of the altered degrees and its variation between splits, permutation null for the Friedman tests, last note of the pieces |
+| `extra_checks.py` | checks computed from the stored results: pieces with the same opening, pieces tested in several splits, predictions for transposed pieces, comparison with the earlier trainings, enrichment of the altered degrees and its variation between splits, permutation null for the Friedman tests, last note of the pieces, pitch content removed by the deletion of the most attended notes, the deletion tests applied to a pitch-count classifier |
 | `plot_manager.py` | `PlotManager`: every figure of the paper |
 | `pitch_names.py` | pitch names as stored by the model and as written in SymbTr |
 | `disk_utils.py`, `utils.py` | result files and checkpoints; seeding, device, classification metrics |
@@ -101,7 +101,7 @@ evaluate_trained_model(tag="full", seed=0, device=device, test_transpose=9)
 | `results/<tag>/seed<k>__<perturbation>.json` | the same model on perturbed test pieces (`shuffle`, `transpose+9`, ...) |
 | `results/<tag>/seed<k>.pt` | trained model (kept for `full` and `no_meas`, which the attention analysis needs) |
 | `results/hparam_search.csv` | the 20 configurations of the hyperparameter search |
-| `results/faithfulness/` | deletion tests (`full_*`) and the pitch-matched control (`full_pitch_matched_*`) |
+| `results/faithfulness/` | deletion tests (`full_curves.csv`, `full_summary.csv`, `full_report.json`) and their controls: same pitch content with the fewest attended notes (`full_pitch_equal_*`), other notes of the same pitches (`full_other_occurrences_*`), same pitches at random positions (`full_pitch_matched_*`, an earlier form of the first control that the paper does not report) |
 | `results/earlier_trainings/` | pitch enrichment and attention report of the two earlier trainings the paper compares with |
 | `results/attention/` | note table (one row per note of every test piece), pitch enrichment, report with all attention statistics |
 | `results/summary.txt`, `full_pooled.txt`, `paired_tests.txt` | the tables of the paper as text |
@@ -140,7 +140,7 @@ tables `results/attention/*_notes.csv.gz` (`AttentionInspector.load_note_table`)
 Notebook 4 itself runs the trained models again and overwrites these tables: on a CPU or on
 another GPU the attention weights differ in the fourth decimal place, and some statistics and
 deletion-test accuracies move slightly (a few tenths of a point in the mean over the splits, one to
-two points for the pitch-matched control of a single split), without changing any
+two points for the controls of a single split), without changing any
 finding.
 
 The unit of analysis of the attention statistics is the test classification of a piece

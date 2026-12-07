@@ -56,7 +56,8 @@ DELETION_ORDER_LABELS = {
     "random": "random",
     "attn_bottom": "lowest attention first",
     "pitch_matched": "same pitches as highest attention,\nrandom positions",
-    "other_occurrences": "same pitches as highest attention,\nother occurrences"
+    "pitch_equal": "same pitch content as highest attention,\nfewest attended notes possible",
+    "other_occurrences": "other notes of the same pitches,\nattended notes kept"
 }
 
 # deletion order -> (marker, line style)
@@ -66,6 +67,7 @@ DELETION_ORDER_STYLES = {
     "random": ("^", "--"),
     "attn_bottom": ("v", ":"),
     "pitch_matched": ("D", "-."),
+    "pitch_equal": ("X", (0, (3, 1, 1, 1))),
     "other_occurrences": ("P", (0, (5, 1)))
 }
 
@@ -285,6 +287,7 @@ class PlotManager:
         tag,
         pitch_matched_summary=None,
         other_occurrences_summary=None,
+        pitch_equal_summary=None,
         save_fig=False
     ):
         """
@@ -298,6 +301,9 @@ class PlotManager:
         other_occurrences_summary: summary from
             faithfulness.run_other_occurrences_deletion_tests. If given, the
             second control (same pitches, other occurrences) is drawn too.
+        pitch_equal_summary: summary from
+            faithfulness.run_pitch_equal_deletion_tests. If given, the
+            control with the same pitch content is drawn too.
         """
         order_names = ["attn_top", "grad_top", "random", "attn_bottom"]
 
@@ -307,6 +313,12 @@ class PlotManager:
             summary = pd.concat([summary, control_rows], ignore_index=True)
             order_names = [
                 "attn_top", "grad_top", "random", "attn_bottom", "pitch_matched"]
+
+        if pitch_equal_summary is not None:
+            control_rows = pitch_equal_summary[
+                pitch_equal_summary["order"] == "pitch_equal"]
+            summary = pd.concat([summary, control_rows], ignore_index=True)
+            order_names = order_names + ["pitch_equal"]
 
         if other_occurrences_summary is not None:
             control_rows = other_occurrences_summary[

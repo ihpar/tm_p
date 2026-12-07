@@ -463,6 +463,217 @@ def run_pitch_matched_deletion_tests(
     return curves, summary
 
 
+def pitch_equal_order(piece, attention_order, fraction, rng):
+    """
+    Control that removes exactly the same pitch content as the deletion of
+    the most attended notes, with as few of the most attended notes as
+    possible.
+
+    For every pitch, as many notes are deleted as the attention order
+    deletes. They are taken from the other notes of that pitch (at random).
+    Only where a pitch has too few other notes, the missing ones are taken
+    from the most attended notes of that pitch, the least attended of them
+    first.
+
+    After this deletion the piece contains every pitch exactly as often as
+    after the deletion of the most attended notes. The two shortened pieces
+    differ only in WHICH notes of a pitch are gone.
+
+    returns
+        deleted:     note indices to delete (array)
+        num_overlap: how many of them are among the most attended notes
+    """
+    T = len(piece["notes"])
+    num_delete = int(round(fraction * T))
+    num_delete = min(num_delete, T - 1)
+
+    most_attended_order = attention_order[:num_delete].tolist()
+    most_attended = set(most_attended_order)
+
+    # most attended notes of every pitch, the most attended one first
+    attended_by_pitch = {}
+    for t in most_attended_order:
+        attended_by_pitch.setdefault(piece["notes"][t][:3], []).append(t)
+
+    # positions of the other notes of every pitch
+    other_positions_by_pitch = {}
+    for t, note in enumerate(piece["notes"]):
+        if t not in most_attended:
+            other_positions_by_pitch.setdefault(note[:3], []).append(t)
+
+    deleted = []
+    num_overlap = 0
+
+    for pitch in sorted(attended_by_pitch):
+        attended_positions = attended_by_pitch[pitch]
+        other_positions = other_positions_by_pitch.get(pitch, [])
+
+        num_needed = len(attended_positions)
+        num_from_others = min(num_needed, len(other_positions))
+        if num_from_others > 0:
+            chosen = rng.choice(
+                other_positions, size=num_from_others, replace=False)
+            deleted.extend(chosen.tolist())
+
+        # not enough other notes of this pitch: the rest comes from the
+        # most attended notes, the least attended of them first
+        num_missing = num_needed - num_from_others
+        if num_missing > 0:
+            deleted.extend(attended_positions[-num_missing:])
+            num_overlap += num_missing
+
+    return np.array(deleted, dtype=int), num_overlap
+
+
+def run_pitch_equal_deletion_tests(
+    tag,
+    device,
+    seeds=SEEDS,
+    fractions=DELETION_FRACTIONS,
+    num_random_draws=NUM_RANDOM_DRAWS,
+    results_dir=RESULTS_DIR,
+    split_dir=SPLIT_DIR
+):
+    """
+    Deletion of the most attended notes (attn_top) against the deletion of
+    exactly the same pitch content with as few of the most attended notes
+    as possible (pitch_equal, averaged over num_random_draws draws), see
+    pitch_equal_order.
+
+    If pitch_equal hurts the accuracy as much as attn_top, the effect of
+    deleting the most attended notes is an effect of the pitches that are
+    removed. If it hurts less, the particular notes matter as well.
+
+    Writes to <results_dir>/faithfulness/
+        <tag>_pitch_equal_curves.csv   accuracy per seed, order, fraction;
+                                       overlap_share is the share of the
+                                       deleted notes that are among the
+                                       most attended notes
+        <tag>_pitch_equal_summary.csv  mean and SD over the seeds
+
+    returns curves, summary (DataFrames)
+    """
+    pieces_all, labels_all, _ = load_pieces()
+    out_dir = os.path.join(results_dir, "faithfulness")
+    os.makedirs(out_dir, exist_ok=True)
+
+    rows = []
+
+    for seed in seeds:
+        seed_everything(seed)
+
+        model, _ = load_trained_model(tag, seed, device, results_dir)
+
+        _, _, test_idx = read_split_files(pieces_all, seed, split_dir)
+        pieces = [pieces_all[i] for i in test_idx]
+        labels = [labels_all[i] for i in test_idx]
+        y = np.array(labels)
+
+        info = compute_attention_and_saliency(model, pieces, labels, device)
+
+        base_preds = np.array([info[p["f_name"]]["pred"] for p in pieces])
+        base_accuracy = (base_preds == y).mean()
+        print(f"[{tag} s{seed}] Base Acc: {base_accuracy:.4f}")
+
+        attention_orders = {}
+        for piece in pieces:
+            f_name = piece["f_name"]
+            attention_orders[f_name] = np.argsort(-info[f_name]["attn"])
+
+        rng = np.random.RandomState(seed)
+
+        for fraction in fractions:
+            for order_name in ["attn_top", "pitch_equal"]:
+                if order_name == "pitch_equal":
+                    num_draws = num_random_draws
+                else:
+                    num_draws = 1
+
+                accuracies = []
+                flip_rates = []
+                overlap_shares = []
+
+                for _ in range(num_draws):
+                    shortened_pieces = []
+                    num_overlap_total = 0
+                    num_deleted_total = 0
+
+                    for piece in pieces:
+                        order = attention_orders[piece["f_name"]]
+                        if order_name == "pitch_equal":
+                            order, num_overlap = pitch_equal_order(
+                                piece, order, fraction, rng)
+                            num_overlap_total += num_overlap
+                            num_deleted_total += len(order)
+                        shortened_pieces.append(
+                            delete_notes(piece, order, fraction))
+
+                    preds_by_f_name = predict_pieces(
+                        model, shortened_pieces, labels, device)
+                    preds = np.array(
+                        [preds_by_f_name[p["f_name"]] for p in pieces])
+
+                    accuracies.append((preds == y).mean())
+                    flip_rates.append((preds != base_preds).mean())
+                    if num_deleted_total > 0:
+                        overlap_shares.append(
+                            num_overlap_total / num_deleted_total)
+
+                accuracy = float(np.mean(accuracies))
+                flip_rate = float(np.mean(flip_rates))
+                if overlap_shares:
+                    overlap_share = float(np.mean(overlap_shares))
+                else:
+                    overlap_share = np.nan
+
+                rows.append({
+                    "tag": tag,
+                    "seed": seed,
+                    "order": order_name,
+                    "frac": fraction,
+                    "accuracy": accuracy,
+                    "flip_rate": flip_rate,
+                    "base_accuracy": base_accuracy,
+                    "overlap_share": overlap_share
+                })
+
+                print(
+                    f"    delete {int(fraction * 100):2d}% {order_name:11s} "
+                    f"Acc: {accuracy:.4f} | Flip rate: {flip_rate:.3f}"
+                )
+
+    curves = pd.DataFrame(rows)
+    curves.to_csv(
+        os.path.join(out_dir, f"{tag}_pitch_equal_curves.csv"), index=False)
+
+    summary = curves.groupby(["order", "frac"]).agg(
+        acc_mean=("accuracy", "mean"),
+        acc_sd=("accuracy", "std"),
+        flip_mean=("flip_rate", "mean"),
+        flip_sd=("flip_rate", "std"),
+        overlap_share=("overlap_share", "mean"),
+        n=("seed", "count")
+    ).reset_index()
+    summary.to_csv(
+        os.path.join(out_dir, f"{tag}_pitch_equal_summary.csv"), index=False)
+
+    return curves, summary
+
+
+def load_pitch_equal_deletion_tests(tag, results_dir=RESULTS_DIR):
+    """
+    Loads the tables written by run_pitch_equal_deletion_tests.
+    returns curves, summary (DataFrames)
+    """
+    out_dir = os.path.join(results_dir, "faithfulness")
+    curves = pd.read_csv(
+        os.path.join(out_dir, f"{tag}_pitch_equal_curves.csv"))
+    summary = pd.read_csv(
+        os.path.join(out_dir, f"{tag}_pitch_equal_summary.csv"))
+
+    return curves, summary
+
+
 def other_occurrences_order(piece, attention_order, fraction, rng):
     """
     Second control for the deletion of the most attended notes.
@@ -485,6 +696,9 @@ def other_occurrences_order(piece, attention_order, fraction, rng):
     T = len(piece["notes"])
     num_delete = int(round(fraction * T))
     num_delete = min(num_delete, T - 1)
+
+    # the control needs as many other notes as most attended notes
+    assert num_delete <= T - num_delete, "fraction must be 0.5 or less"
 
     most_attended = set(attention_order[:num_delete].tolist())
 
@@ -694,6 +908,7 @@ def compare_deletion_orders(
     returns a DataFrame with one row per fraction (percentage points):
     acc_a, acc_b:  mean accuracy after the two deletions
     difference:    acc_a - acc_b (mean over the seeds)
+    ci_low, ci_high: 95% confidence interval of the difference
     p_paired_t:    paired t-test over the seeds
     p_corrected:   corrected resampled t-test (Nadeau and Bengio 2003)
     n_seeds_a_lower: seeds in which order_a hurts more than order_b
@@ -716,11 +931,17 @@ def compare_deletion_orders(
             (1.0 / num_splits + num_test / num_train) * variance)
         p_corrected = 2 * t_dist.sf(abs(t_corrected), num_splits - 1)
 
+        # 95% confidence interval of the mean difference
+        half_width = t_dist.ppf(0.975, num_splits - 1) * np.sqrt(
+            variance / num_splits)
+
         rows.append({
             "frac": fraction,
             f"acc_{order_a}": acc_a.mean(),
             f"acc_{order_b}": acc_b.mean(),
             "difference": difference.mean(),
+            "ci_low": difference.mean() - half_width,
+            "ci_high": difference.mean() + half_width,
             "p_paired_t": float(ttest_rel(acc_a.values, acc_b.values).pvalue),
             "p_corrected": float(p_corrected),
             "n_seeds_a_lower": int((difference < 0).sum())

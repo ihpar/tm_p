@@ -8,9 +8,18 @@ from constants import *
 from disk_utils import load_json
 from dataset import load_pieces, read_split_files, komma_index
 from stat_utils import friedman_test
+from dataset import get_duration_values
+from sklearn.metrics import accuracy_score
+from baselines import get_split, build_features, get_classifier_grid
+from faithfulness import (
+    DELETION_FRACTIONS,
+    NUM_RANDOM_DRAWS,
+    delete_notes,
+    other_occurrences_order
+)
 
 # Smaller checks that are reported in the paper and are computed from the
-# stored result files (no model is needed).
+# stored result files (no trained network is needed).
 
 EARLIER_TRAININGS_DIR = os.path.join(RESULTS_DIR, "earlier_trainings")
 
@@ -438,5 +447,172 @@ def final_note_agreement(pieces, labels):
             "most_common_final_class": most_common_class,
             "n_ending_on_it": count
         })
+
+    return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# What the deletion of the most attended notes does to the pitch content
+# ---------------------------------------------------------------------------
+def attention_orders_from_note_table(note_table):
+    """
+    The attention order of every unit (seed, piece): note indices, the most
+    attended note first, from the stored note table.
+
+    returns {(seed, f_name): array of note indices}
+    """
+    orders = {}
+    for (seed, f_name), unit_notes in note_table.groupby(["seed", "f_name"]):
+        alpha = unit_notes.sort_values("t")["alpha"].values
+        orders[(seed, f_name)] = np.argsort(-alpha)
+
+    return orders
+
+
+def pitch_depletion_by_attention(note_table, pieces, fractions=DELETION_FRACTIONS):
+    """
+    How much of a pitch does the deletion of the most attended notes remove?
+
+    For every unit and every fraction of deleted notes:
+    - all_other_available: every pitch has at least as many other notes as
+      most attended notes, so that the control "other occurrences" can
+      delete the same pitches without filling up
+    - removes_a_pitch: the deletion removes every note of at least one pitch
+    - main_pitch_removed: share of the notes of the pitch with the most
+      deleted notes that is deleted
+
+    A pitch is note letter, accidental and octave.
+
+    returns a DataFrame with one row per fraction (means over the units)
+    """
+    piece_by_f_name = {piece["f_name"]: piece for piece in pieces}
+    orders = attention_orders_from_note_table(note_table)
+
+    rows = []
+    for fraction in fractions:
+        all_other_available = []
+        removes_a_pitch = []
+        main_pitch_removed = []
+
+        for (seed, f_name), order in orders.items():
+            notes = piece_by_f_name[f_name]["notes"]
+            T = len(notes)
+            num_delete = min(int(round(fraction * T)), T - 1)
+
+            deleted_by_pitch = Counter(
+                notes[t][:3] for t in order[:num_delete])
+            all_by_pitch = Counter(note[:3] for note in notes)
+
+            all_other_available.append(all(
+                all_by_pitch[pitch] - count >= count
+                for pitch, count in deleted_by_pitch.items()))
+            removes_a_pitch.append(any(
+                all_by_pitch[pitch] == count
+                for pitch, count in deleted_by_pitch.items()))
+
+            main_pitch, main_count = deleted_by_pitch.most_common(1)[0]
+            main_pitch_removed.append(main_count / all_by_pitch[main_pitch])
+
+        rows.append({
+            "frac": fraction,
+            "n_units": len(orders),
+            "all_other_available": float(np.mean(all_other_available)),
+            "removes_a_pitch": float(np.mean(removes_a_pitch)),
+            "main_pitch_removed": float(np.mean(main_pitch_removed))
+        })
+
+    return pd.DataFrame(rows)
+
+
+def histogram_deletion_check(
+    note_table,
+    feature_kind="hist53_cnt",
+    classifier_name="logreg",
+    seeds=SEEDS,
+    fractions=DELETION_FRACTIONS,
+    num_random_draws=NUM_RANDOM_DRAWS,
+    split_dir=SPLIT_DIR
+):
+    """
+    The deletion tests of the attention model, applied to a pitch-histogram
+    classifier.
+
+    A classifier on pitch counts cannot tell one note of a pitch from
+    another. If deleting the notes that the ATTENTION MODEL attends most
+    hurts this classifier more than deleting other notes of the same
+    pitches (control "other occurrences") or random notes, the difference
+    comes from the pitch content that is removed, not from the particular
+    notes.
+
+    The classifier is trained as in baselines.run_baseline (setting chosen
+    on the validation subset). The attention order of every test piece is
+    taken from the stored note table of the attention model.
+
+    returns a DataFrame: accuracy per seed, fraction and deletion order
+    (attn_top, other_occurrences, random; the last two averaged over
+    num_random_draws draws)
+    """
+    pieces, labels, vocab = load_pieces()
+    dur_values = get_duration_values(vocab)
+    y = np.asarray(labels)
+    orders = attention_orders_from_note_table(note_table)
+
+    rows = []
+    for seed in seeds:
+        train_idx, val_idx, test_idx = get_split(pieces, labels, seed, split_dir)
+
+        X_train = build_features(pieces, train_idx, dur_values, feature_kind)
+        X_val = build_features(pieces, val_idx, dur_values, feature_kind)
+
+        best_val_acc = None
+        best_classifier = None
+        for _, _, classifier in get_classifier_grid(classifier_name):
+            classifier.fit(X_train, y[train_idx])
+            val_acc = accuracy_score(y[val_idx], classifier.predict(X_val))
+            if best_val_acc is None or val_acc > best_val_acc:
+                best_val_acc = val_acc
+                best_classifier = classifier
+
+        test_pieces = [pieces[i] for i in test_idx]
+        y_test = y[test_idx]
+
+        def accuracy_of(shortened_pieces):
+            X = build_features(
+                shortened_pieces, range(len(shortened_pieces)),
+                dur_values, feature_kind)
+            return accuracy_score(y_test, best_classifier.predict(X))
+
+        base_accuracy = accuracy_of(test_pieces)
+        rng = np.random.RandomState(seed)
+
+        for fraction in fractions:
+            attention_orders = [
+                orders[(seed, piece["f_name"])] for piece in test_pieces]
+
+            accuracies = {"attn_top": [], "other_occurrences": [], "random": []}
+
+            accuracies["attn_top"].append(accuracy_of([
+                delete_notes(piece, order, fraction)
+                for piece, order in zip(test_pieces, attention_orders)]))
+
+            for _ in range(num_random_draws):
+                accuracies["other_occurrences"].append(accuracy_of([
+                    delete_notes(
+                        piece,
+                        other_occurrences_order(piece, order, fraction, rng)[0],
+                        fraction)
+                    for piece, order in zip(test_pieces, attention_orders)]))
+                accuracies["random"].append(accuracy_of([
+                    delete_notes(piece, None, fraction, rng)
+                    for piece in test_pieces]))
+
+            for order_name, values in accuracies.items():
+                rows.append({
+                    "seed": seed,
+                    "order": order_name,
+                    "frac": fraction,
+                    "accuracy": float(np.mean(values)),
+                    "base_accuracy": base_accuracy
+                })
 
     return pd.DataFrame(rows)
