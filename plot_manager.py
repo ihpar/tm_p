@@ -55,7 +55,8 @@ DELETION_ORDER_LABELS = {
     "grad_top": "highest saliency first",
     "random": "random",
     "attn_bottom": "lowest attention first",
-    "pitch_matched": "same pitches as highest attention,\nrandom positions"
+    "pitch_matched": "same pitches as highest attention,\nrandom positions",
+    "other_occurrences": "same pitches as highest attention,\nother occurrences"
 }
 
 # deletion order -> (marker, line style)
@@ -64,7 +65,8 @@ DELETION_ORDER_STYLES = {
     "grad_top": ("s", "-"),
     "random": ("^", "--"),
     "attn_bottom": ("v", ":"),
-    "pitch_matched": ("D", "-.")
+    "pitch_matched": ("D", "-."),
+    "other_occurrences": ("P", (0, (5, 1)))
 }
 
 
@@ -282,6 +284,7 @@ class PlotManager:
         summary,
         tag,
         pitch_matched_summary=None,
+        other_occurrences_summary=None,
         save_fig=False
     ):
         """
@@ -292,6 +295,9 @@ class PlotManager:
         pitch_matched_summary: summary from
             faithfulness.run_pitch_matched_deletion_tests. If given, the
             control (same pitches, random positions) is drawn as a fifth curve.
+        other_occurrences_summary: summary from
+            faithfulness.run_other_occurrences_deletion_tests. If given, the
+            second control (same pitches, other occurrences) is drawn too.
         """
         order_names = ["attn_top", "grad_top", "random", "attn_bottom"]
 
@@ -302,9 +308,15 @@ class PlotManager:
             order_names = [
                 "attn_top", "grad_top", "random", "attn_bottom", "pitch_matched"]
 
+        if other_occurrences_summary is not None:
+            control_rows = other_occurrences_summary[
+                other_occurrences_summary["order"] == "other_occurrences"]
+            summary = pd.concat([summary, control_rows], ignore_index=True)
+            order_names = order_names + ["other_occurrences"]
+
         base_accuracy = curves["base_accuracy"].mean()
 
-        fig, ax = plt.subplots(figsize=(5.5, 3.8))
+        fig, ax = plt.subplots(figsize=(5.5, 4.2))
 
         for order_name in order_names:
             rows = summary[summary["order"] == order_name].sort_values("frac")

@@ -23,7 +23,7 @@ def holm_correction(p_values):
     Holm correction for multiple comparisons.
     returns the adjusted p-values, in the order of the input
     """
-    p_values = np.asarray(p_values)
+    p_values = np.asarray(p_values, dtype=float)
     order = np.argsort(p_values)
     num_tests = len(p_values)
 

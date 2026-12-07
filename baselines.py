@@ -124,6 +124,10 @@ def final_note_histogram(piece, dur_values):
         weights.append(dur_values[dur])
 
     histogram = np.zeros(KOMMAS_PER_OCTAVE)
+    if not kommas:
+        # a piece without a pitched note (none in the dataset)
+        return histogram
+
     final_komma = kommas[-1]
 
     for komma, weight in zip(kommas, weights):

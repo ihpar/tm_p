@@ -3,6 +3,7 @@ import torch
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr, ttest_rel
+from scipy.stats import t as t_dist
 
 from constants import *
 from experiments import load_trained_model
@@ -460,6 +461,272 @@ def run_pitch_matched_deletion_tests(
         os.path.join(out_dir, f"{tag}_pitch_matched_summary.csv"), index=False)
 
     return curves, summary
+
+
+def other_occurrences_order(piece, attention_order, fraction, rng):
+    """
+    Second control for the deletion of the most attended notes.
+
+    The pitch-matched control (pitch_matched_order) draws its notes from
+    all notes of a pitch, so many of them are the most attended notes
+    themselves. This control leaves the most attended notes in the piece:
+    for every pitch, as many notes are deleted as the attention order would
+    delete, drawn at random from the OTHER notes of that pitch.
+
+    A pitch may not have enough other notes. The missing notes are then
+    drawn at random from the remaining notes of the piece (any pitch, none
+    of the most attended notes), so that the number of deleted notes is the
+    same as in the other deletion orders.
+
+    returns
+        deleted:     note indices to delete (array)
+        num_matched: how many of them are notes of the matched pitches
+    """
+    T = len(piece["notes"])
+    num_delete = int(round(fraction * T))
+    num_delete = min(num_delete, T - 1)
+
+    most_attended = set(attention_order[:num_delete].tolist())
+
+    # how many notes of every pitch the attention order deletes
+    num_by_pitch = {}
+    for t in sorted(most_attended):
+        pitch = piece["notes"][t][:3]
+        num_by_pitch[pitch] = num_by_pitch.get(pitch, 0) + 1
+
+    # positions of the other notes of every pitch
+    other_positions_by_pitch = {}
+    for t, note in enumerate(piece["notes"]):
+        if t not in most_attended:
+            other_positions_by_pitch.setdefault(note[:3], []).append(t)
+
+    deleted = []
+    for pitch in sorted(num_by_pitch):
+        other_positions = other_positions_by_pitch.get(pitch, [])
+        num_drawn = min(num_by_pitch[pitch], len(other_positions))
+        if num_drawn > 0:
+            chosen = rng.choice(other_positions, size=num_drawn, replace=False)
+            deleted.extend(chosen.tolist())
+
+    num_matched = len(deleted)
+
+    # fill up with random notes that are not among the most attended notes
+    num_missing = num_delete - num_matched
+    if num_missing > 0:
+        already_deleted = set(deleted)
+        remaining = [
+            t for t in range(T)
+            if t not in most_attended and t not in already_deleted
+        ]
+        num_fill = min(num_missing, len(remaining))
+        chosen = rng.choice(remaining, size=num_fill, replace=False)
+        deleted.extend(chosen.tolist())
+
+    return np.array(deleted, dtype=int), num_matched
+
+
+def run_other_occurrences_deletion_tests(
+    tag,
+    device,
+    seeds=SEEDS,
+    fractions=DELETION_FRACTIONS,
+    num_random_draws=NUM_RANDOM_DRAWS,
+    results_dir=RESULTS_DIR,
+    split_dir=SPLIT_DIR
+):
+    """
+    Deletion of the most attended notes (attn_top) against the deletion of
+    the same number of notes of the same pitches that are NOT among the
+    most attended notes (other_occurrences, averaged over num_random_draws
+    draws), see other_occurrences_order.
+
+    If other_occurrences hurts the accuracy as much as attn_top, the
+    attention weights point at pitches. If it hurts no more than the
+    deletion of random notes, they point at particular notes.
+
+    Writes to <results_dir>/faithfulness/
+        <tag>_other_occurrences_curves.csv   accuracy per seed, order,
+                                             fraction; matched_share is the
+                                             share of the deleted notes that
+                                             are notes of the matched pitches
+        <tag>_other_occurrences_summary.csv  mean and SD over the seeds
+
+    returns curves, summary (DataFrames)
+    """
+    pieces_all, labels_all, _ = load_pieces()
+    out_dir = os.path.join(results_dir, "faithfulness")
+    os.makedirs(out_dir, exist_ok=True)
+
+    rows = []
+
+    for seed in seeds:
+        seed_everything(seed)
+
+        model, _ = load_trained_model(tag, seed, device, results_dir)
+
+        _, _, test_idx = read_split_files(pieces_all, seed, split_dir)
+        pieces = [pieces_all[i] for i in test_idx]
+        labels = [labels_all[i] for i in test_idx]
+        y = np.array(labels)
+
+        info = compute_attention_and_saliency(model, pieces, labels, device)
+
+        base_preds = np.array([info[p["f_name"]]["pred"] for p in pieces])
+        base_accuracy = (base_preds == y).mean()
+        print(f"[{tag} s{seed}] Base Acc: {base_accuracy:.4f}")
+
+        attention_orders = {}
+        for piece in pieces:
+            f_name = piece["f_name"]
+            attention_orders[f_name] = np.argsort(-info[f_name]["attn"])
+
+        rng = np.random.RandomState(seed)
+
+        for fraction in fractions:
+            for order_name in ["attn_top", "other_occurrences"]:
+                if order_name == "other_occurrences":
+                    num_draws = num_random_draws
+                else:
+                    num_draws = 1
+
+                accuracies = []
+                flip_rates = []
+                matched_shares = []
+
+                for _ in range(num_draws):
+                    shortened_pieces = []
+                    num_matched_total = 0
+                    num_deleted_total = 0
+
+                    for piece in pieces:
+                        order = attention_orders[piece["f_name"]]
+                        if order_name == "other_occurrences":
+                            order, num_matched = other_occurrences_order(
+                                piece, order, fraction, rng)
+                            num_matched_total += num_matched
+                            num_deleted_total += len(order)
+                        shortened_pieces.append(
+                            delete_notes(piece, order, fraction))
+
+                    preds_by_f_name = predict_pieces(
+                        model, shortened_pieces, labels, device)
+                    preds = np.array(
+                        [preds_by_f_name[p["f_name"]] for p in pieces])
+
+                    accuracies.append((preds == y).mean())
+                    flip_rates.append((preds != base_preds).mean())
+                    if num_deleted_total > 0:
+                        matched_shares.append(
+                            num_matched_total / num_deleted_total)
+
+                accuracy = float(np.mean(accuracies))
+                flip_rate = float(np.mean(flip_rates))
+                if matched_shares:
+                    matched_share = float(np.mean(matched_shares))
+                else:
+                    matched_share = np.nan
+
+                rows.append({
+                    "tag": tag,
+                    "seed": seed,
+                    "order": order_name,
+                    "frac": fraction,
+                    "accuracy": accuracy,
+                    "flip_rate": flip_rate,
+                    "base_accuracy": base_accuracy,
+                    "matched_share": matched_share
+                })
+
+                print(
+                    f"    delete {int(fraction * 100):2d}% {order_name:17s} "
+                    f"Acc: {accuracy:.4f} | Flip rate: {flip_rate:.3f}"
+                )
+
+    curves = pd.DataFrame(rows)
+    curves.to_csv(
+        os.path.join(out_dir, f"{tag}_other_occurrences_curves.csv"),
+        index=False)
+
+    summary = curves.groupby(["order", "frac"]).agg(
+        acc_mean=("accuracy", "mean"),
+        acc_sd=("accuracy", "std"),
+        flip_mean=("flip_rate", "mean"),
+        flip_sd=("flip_rate", "std"),
+        matched_share=("matched_share", "mean"),
+        n=("seed", "count")
+    ).reset_index()
+    summary.to_csv(
+        os.path.join(out_dir, f"{tag}_other_occurrences_summary.csv"),
+        index=False)
+
+    return curves, summary
+
+
+def load_other_occurrences_deletion_tests(tag, results_dir=RESULTS_DIR):
+    """
+    Loads the tables written by run_other_occurrences_deletion_tests.
+    returns curves, summary (DataFrames)
+    """
+    out_dir = os.path.join(results_dir, "faithfulness")
+    curves = pd.read_csv(
+        os.path.join(out_dir, f"{tag}_other_occurrences_curves.csv"))
+    summary = pd.read_csv(
+        os.path.join(out_dir, f"{tag}_other_occurrences_summary.csv"))
+
+    return curves, summary
+
+
+def compare_deletion_orders(
+    curves,
+    order_a,
+    order_b,
+    num_train=813,
+    num_test=175
+):
+    """
+    Accuracy after deleting in order_a against order_b, for every fraction
+    of deleted notes, paired over the seeds.
+
+    curves: accuracy per seed, order and fraction. The tables of the
+            different deletion tests can be put together with pd.concat
+            (attn_top is in several of them and is the same in all).
+
+    returns a DataFrame with one row per fraction (percentage points):
+    acc_a, acc_b:  mean accuracy after the two deletions
+    difference:    acc_a - acc_b (mean over the seeds)
+    p_paired_t:    paired t-test over the seeds
+    p_corrected:   corrected resampled t-test (Nadeau and Bengio 2003)
+    n_seeds_a_lower: seeds in which order_a hurts more than order_b
+    """
+    curves = curves.drop_duplicates(subset=["seed", "order", "frac"])
+    table = curves.pivot_table(
+        index=["frac", "seed"], columns="order", values="accuracy")
+
+    rows = []
+    for fraction in sorted(curves["frac"].unique()):
+        acc_a = 100 * table.loc[fraction, order_a]
+        acc_b = 100 * table.loc[fraction, order_b]
+        difference = (acc_a - acc_b).values
+
+        # corrected resampled t-test: the variance of the differences is
+        # multiplied by (1/k + n_test/n_train) instead of 1/k
+        num_splits = len(difference)
+        variance = difference.var(ddof=1)
+        t_corrected = difference.mean() / np.sqrt(
+            (1.0 / num_splits + num_test / num_train) * variance)
+        p_corrected = 2 * t_dist.sf(abs(t_corrected), num_splits - 1)
+
+        rows.append({
+            "frac": fraction,
+            f"acc_{order_a}": acc_a.mean(),
+            f"acc_{order_b}": acc_b.mean(),
+            "difference": difference.mean(),
+            "p_paired_t": float(ttest_rel(acc_a.values, acc_b.values).pvalue),
+            "p_corrected": float(p_corrected),
+            "n_seeds_a_lower": int((difference < 0).sum())
+        })
+
+    return pd.DataFrame(rows)
 
 
 def load_deletion_tests(tag, results_dir=RESULTS_DIR):

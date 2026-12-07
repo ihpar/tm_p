@@ -169,6 +169,45 @@ def paired_difference(per_seed, tag_a, tag_b, num_train=813, num_test=175):
     return difference.mean(), p_value, p_corrected
 
 
+def paired_difference_interval(
+    per_seed,
+    tag_a,
+    tag_b,
+    perturbation_a="",
+    perturbation_b="",
+    num_train=813,
+    num_test=175
+):
+    """
+    Like paired_difference, but with the 95% confidence interval of the
+    difference, and for any pair of rows of the result table (a tag with
+    one of its test perturbations, for example "shuffle").
+
+    returns a dict (percentage points): difference, ci_low, ci_high,
+    p (paired t-test), p_corrected (corrected resampled t-test)
+    """
+    accuracy_a = get_accuracy_by_seed(per_seed, tag_a, perturbation_a)
+    accuracy_b = get_accuracy_by_seed(per_seed, tag_b, perturbation_b)
+
+    common_seeds = sorted(set(accuracy_a.index) & set(accuracy_b.index))
+    values_a = accuracy_a.loc[common_seeds].values
+    values_b = accuracy_b.loc[common_seeds].values
+
+    difference = 100 * (values_a - values_b)
+    num_splits = len(difference)
+    standard_error = difference.std(ddof=1) / np.sqrt(num_splits)
+    half_width = stats.t.ppf(0.975, num_splits - 1) * standard_error
+
+    return {
+        "difference": float(difference.mean()),
+        "ci_low": float(difference.mean() - half_width),
+        "ci_high": float(difference.mean() + half_width),
+        "p": float(stats.ttest_rel(values_a, values_b).pvalue),
+        "p_corrected": float(corrected_resampled_t_test(
+            difference, num_train, num_test))
+    }
+
+
 def corrected_resampled_t_test(difference, num_train, num_test):
     """
     Corrected resampled t-test of Nadeau & Bengio (2003).

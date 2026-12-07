@@ -46,7 +46,7 @@ Run the notebooks in this order, every notebook from top to bottom:
 | `1_train.ipynb` | hyperparameter search, the proposed model on the five splits, pooling variants, the best configuration of the search on the five splits | GPU |
 | `2_ablations_and_controls.ipynb` | feature ablations, transposed and shuffled test pieces, interval representation, transposition augmentation, training on shuffled notes | GPU, notebook 1 |
 | `3_baselines.ipynb` | pitch-histogram and pitch-bigram classifiers | CPU |
-| `4_attention_analysis.ipynb` | deletion tests with the pitch-matched control, attention statistics | GPU (a CPU also works, about 10 minutes), notebooks 1 and 2 |
+| `4_attention_analysis.ipynb` | deletion tests with the two pitch-matched controls, attention statistics | GPU (a CPU also works, but takes 10 minutes or more), notebooks 1 and 2 |
 | `5_tables_and_figures.ipynb` | summary tables, the further checks reported in the paper, all figures | notebooks 1 to 4 |
 
 All of it is about 105 trainings of roughly two minutes each plus the analyses: a few hours
@@ -81,11 +81,11 @@ evaluate_trained_model(tag="full", seed=0, device=device, test_transpose=9)
 | `experiments.py` | `run_experiment` (train one model on one split and test it), `evaluate_trained_model` (test a trained model on perturbed test pieces) |
 | `hparam_search.py` | `run_hyperparameter_search`: random search over 20 configurations on split 0 |
 | `baselines.py` | `run_baselines`: histogram and bigram features with logistic regression, SVM, random forest, k-NN |
-| `faithfulness.py` | `run_deletion_tests`: deletion tests and attention-saliency rank correlation; `run_pitch_matched_deletion_tests`: the control that deletes the same pitches at random positions |
+| `faithfulness.py` | `run_deletion_tests`: deletion tests and attention-saliency rank correlation; `run_pitch_matched_deletion_tests`: the control that deletes the same pitches at random positions; `run_other_occurrences_deletion_tests`: the control that deletes other notes of the same pitches and leaves the most attended notes in the piece |
 | `attention_inspector.py` | `AttentionInspector`: note table, pitch enrichment, duration, measure-position and rest statistics |
 | `stat_utils.py` | confidence interval, Holm correction, Cliff's delta, Friedman test with Kendall's W |
 | `result_tables.py` | mean ± CI tables, paired comparisons with the proposed model (confidence interval of the difference, paired t-test, corrected resampled t-test), pooled per-makam report and confusions |
-| `extra_checks.py` | checks computed from the stored results: pieces with the same opening, pieces tested in several splits, predictions for transposed pieces, comparison with the earlier trainings |
+| `extra_checks.py` | checks computed from the stored results: pieces with the same opening, pieces tested in several splits, predictions for transposed pieces, comparison with the earlier trainings, enrichment of the altered degrees and its variation between splits, permutation null for the Friedman tests, last note of the pieces |
 | `plot_manager.py` | `PlotManager`: every figure of the paper |
 | `pitch_names.py` | pitch names as stored by the model and as written in SymbTr |
 | `disk_utils.py`, `utils.py` | result files and checkpoints; seeding, device, classification metrics |
@@ -139,7 +139,8 @@ The attention statistics and the figures can be computed again without a GPU fro
 tables `results/attention/*_notes.csv.gz` (`AttentionInspector.load_note_table`).
 Notebook 4 itself runs the trained models again and overwrites these tables: on a CPU or on
 another GPU the attention weights differ in the fourth decimal place, and some statistics and
-deletion-test accuracies move slightly (a few tenths of a point), without changing any
+deletion-test accuracies move slightly (a few tenths of a point in the mean over the splits, one to
+two points for the pitch-matched control of a single split), without changing any
 finding.
 
 The unit of analysis of the attention statistics is the test classification of a piece
